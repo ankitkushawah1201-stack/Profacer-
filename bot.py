@@ -328,6 +328,18 @@ bot = Client(
 )
 
 
+# --- Debug logger: har incoming message print karo (group=-1 matlab sabse pehle) ---
+async def _log_all_messages(client: Client, message: Message):
+    try:
+        txt = (message.text or message.caption or "")[:60].replace("\n", " ")
+        print(f"[msg] user_id={message.from_user.id if message.from_user else '?'} username=@{message.from_user.username if message.from_user else '?'} text={txt!r}", flush=True)
+    except Exception:
+        pass
+
+
+bot.add_handler(MessageHandler(_log_all_messages), group=-1)
+
+
 @bot.on_message(filters.command("start") & filters.private)
 async def cmd_start(client: Client, message: Message):
     print(f"[start] user_id={message.from_user.id} username=@{message.from_user.username} allowed={is_allowed(message.from_user.id)}", flush=True)
@@ -826,6 +838,7 @@ async def main():
     await bot.start()
     me = await bot.get_me()
     print(f"[info] Bot start: @{me.username}")
+    print(f"[info] ALLOWED_USER_IDS = {sorted(ALLOWED_USER_IDS) if ALLOWED_USER_IDS else 'KHAAALI (sab allowed)'}", flush=True)
     # /start par Menu button me commands dikhane ke liye
     try:
         from pyrogram.types import BotCommand
