@@ -564,12 +564,15 @@ async def drop_temp_client(user_id: int):
 # Bot client
 # ---------------------------------------------------------------------------
 
+# Bot session DATA_DIR (/data volume) par save hoga — pehle BASE_DIR (/app)
+# me tha jo har deploy par udd jata tha, isliye har restart par bot dobara
+# login karta tha aur FLOOD_WAIT crash loop ban gaya tha.
 bot = Client(
     name="krishna_forwarder_bot",
     api_id=API_ID,
     api_hash=API_HASH,
     bot_token=BOT_TOKEN,
-    workdir=str(BASE_DIR),
+    workdir=str(DATA_DIR),
 )
 
 
@@ -1286,7 +1289,21 @@ async def reconnect_all():
 
 
 async def main():
-    await bot.start()
+    # FloodWait par crash mat karo — Telegram ne rok lagayi hai to utna
+    # wait karke dobara try karo. Pehle restart loop se wait badhta gaya.
+    for _attempt in range(30):
+        try:
+            await bot.start()
+            break
+        except FloodWait as e:
+            wait_s = int(getattr(e, "value", 60) or 60)
+            print(f"[flood] Bot login par {wait_s} sec FloodWait — wait karke retry...", flush=True)
+            await asyncio.sleep(wait_s + 5)
+        except Exception as e:
+            print(f"[warn] bot.start fail (attempt {_attempt+1}): {e}", flush=True)
+            await asyncio.sleep(10)
+    else:
+        raise RuntimeError("Bot start nahi hua — FloodWait retry khatm.")
     me = await bot.get_me()
     print(f"[info] Bot start: @{me.username}")
     print(f"[info] DATA_DIR={DATA_DIR} DATA_FILE={DATA_FILE} /data_exists={Path('/data').exists()} data_file_exists={DATA_FILE.exists()}", flush=True)
