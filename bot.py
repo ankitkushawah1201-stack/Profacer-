@@ -841,7 +841,8 @@ async def main():
         pass
     await reconnect_all()
     print("[info] Krishna Forwarder chal raha hai. Band karne ke liye Ctrl+C.")
-    await bot.idle()
+    # Pyrogram 2.0.106+ me Client.idle() hata diya gaya hai — Event par wait karo
+    await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
