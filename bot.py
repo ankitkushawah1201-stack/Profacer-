@@ -451,6 +451,90 @@ async def resolve_and_save(owner_id: int, kind: str, raw: str) -> str:
     return f"✅ {label} add ho gaya: **{name}** (`{entry['id']}`)"
 
 
+async def save_chat_entry(owner_id: int, kind: str, chat) -> str:
+    """Chat object ko sources/dests me add karo (picker + typing dono ke liye)."""
+    u = get_user(owner_id)
+    entry = {
+        "id": chat.id,
+        "title": chat.title or (chat.first_name or ""),
+        "username": chat.username or "",
+    }
+    if any(x["id"] == entry["id"] for x in u[kind]):
+        return "⚠️ Ye pehle se added hai."
+    u[kind].append(entry)
+    await persist()
+    label = "Source" if kind == "sources" else "Dest"
+    name = entry["title"] or entry["username"] or str(entry["id"])
+    return f"✅ {label} add ho gaya: **{name}** (`{entry['id']}`)"
+
+
+async def send_channel_picker(client: Client, uid: int, chat_id: int, kind: str):
+    """Top 10 pinned channels/groups ko inline buttons me dikhao.
+
+    Telegram me pinned chats hamesha dialogs list ke sabse upar aate hain,
+    isliye get_dialogs(limit=30) ke pehle 30 dialogs me se pinned jaisi
+    chats (channel/group) uthakar top 10 dikha dete hain.
+    Agar pinned na mile to recent 10 channels/groups dikhenge.
+    """
+    label = "Source" if kind == "sources" else "Dest"
+    uclient = USER_CLIENTS.get(uid)
+    if not uclient:
+        await client.send_message(chat_id, "❌ Account connected nahi hai. Pehle login karo (`/start`).")
+        return
+    await client.send_message(chat_id, "⏳ Tumhare channels/groups load ho rahe hain...")
+
+    picked = []          # (chat, is_pinned)
+    seen = set()
+    try:
+        async for dlg in uclient.get_dialogs(limit=30):
+            chat = dlg.chat
+            if not chat or chat.id in seen:
+                continue
+            seen.add(chat.id)
+            ctype = str(getattr(chat, "type", "")).lower()
+            if "channel" not in ctype and "group" not in ctype:
+                continue
+            if "private" in ctype or "bot" in ctype:
+                continue
+            picked.append((chat, bool(getattr(dlg, "is_pinned", False))))
+            if len(picked) >= 10:
+                break
+    except Exception as e:
+        await client.send_message(
+            chat_id,
+            f"❌ Channels load nahi hue. Error: `{e}`\n"
+            "Chaho to @username type karke bhi add kar sakte ho — pehle Add button dabao.",
+        )
+        return
+
+    if not picked:
+        await client.send_message(
+            chat_id,
+            "⚠️ Koi channel/group nahi mila. Pehle apne account se channel join karo, "
+            "ya @username type karke add karo (Add button dabakar).",
+        )
+        return
+
+    pinned = [c for c, p in picked if p]
+    rest = [c for c, p in picked if not p]
+    ordered = pinned + rest
+
+    rows = []
+    for idx, chat in enumerate(ordered):
+        name = chat.title or (chat.first_name or "") or str(chat.id)
+        is_pin = chat in pinned
+        mark = "📌 " if is_pin else ""
+        rows.append([InlineKeyboardButton(f"{mark}{name[:40]}", callback_data=f"pick:{kind}:{chat.id}")])
+    rows.append([InlineKeyboardButton("◀️ Back", callback_data="back:panel")])
+
+    head = "📌 **Tumhare Top Pinned Channels**" if pinned else "📋 **Tumhare Recent Channels**"
+    await client.send_message(
+        chat_id,
+        f"{head} ({label} ke liye)\n\nJispar tap karoge wahi {label} ban jayega:",
+        reply_markup=InlineKeyboardMarkup(rows),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main text handler (login flow + panel buttons)
 # ---------------------------------------------------------------------------
@@ -602,7 +686,9 @@ async def on_text(client: Client, message: Message):
         await finish_login(client, uid, chat_id, temp)
         return
 
-    # ---- Add Source / Add Dest ----
+    # ---- Add Source / Add Dest (typing wala backup tareeka) ----
+    # Picker se select karne par stage clear ho jata hai, lekin agar user
+    # @username type kare to ye purana tareeka bhi kaam karega.
     if stage in ("add_source", "add_dest"):
         kind = "sources" if stage == "add_source" else "dests"
         result = await resolve_and_save(uid, kind, text)
@@ -619,27 +705,12 @@ async def on_text(client: Client, message: Message):
 
     if text.startswith("➕ Add Source"):
         STATES[uid] = {"stage": "add_source"}
-        await message.reply(
-            "➕ **Add Source**\n"
-            "\n"
-            "Jis channel/group se forwarding chahiye, uska @username, link ya ID bhejo.\n"
-            "Example: `@somechannel` ya `https://t.me/somechannel`\n"
-            "\n" + REMOVE_KB_HINT,
-            reply_markup=CANCEL_KB,
-        )
+        await send_channel_picker(client, uid, chat_id, "sources")
         return
 
     if text.startswith("➕ Add Dest"):
         STATES[uid] = {"stage": "add_dest"}
-        await message.reply(
-            "➕ **Add Dest**\n"
-            "\n"
-            "Jis channel/group me messages bhejne hain, uska @username, link ya ID bhejo.\n"
-            "Tumhara account usme admin hona chahiye.\n"
-            "Example: `@mychannel` ya `https://t.me/mychannel`\n"
-            "\n" + REMOVE_KB_HINT,
-            reply_markup=CANCEL_KB,
-        )
+        await send_channel_picker(client, uid, chat_id, "dests")
         return
 
     if text.startswith("➖ Del Source"):
@@ -804,6 +875,27 @@ async def on_callback(client: Client, query):
     uid = query.from_user.id
     data = query.data or ""
     u = get_user(uid)
+
+    if data.startswith("pick:"):
+        _, kind, chat_id_raw = data.split(":", 2)
+        uclient = USER_CLIENTS.get(uid)
+        if not uclient:
+            await query.answer("❌ Account connected nahi hai.", show_alert=True)
+            return
+        try:
+            chat = await uclient.get_chat(int(chat_id_raw))
+        except Exception as e:
+            await query.answer(f"❌ Channel nahi mila: {e}", show_alert=True)
+            return
+        result = await save_chat_entry(uid, kind, chat)
+        STATES.pop(uid, None)
+        await query.answer(result.replace("**", "")[:180])
+        try:
+            await query.message.edit_text(result)
+        except Exception:
+            pass
+        await show_panel(client, uid, query.message.chat.id)
+        return
 
     if data == "back:panel":
         try:
