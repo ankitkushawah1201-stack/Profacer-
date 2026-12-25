@@ -975,6 +975,13 @@ async def main():
     await bot.start()
     me = await bot.get_me()
     print(f"[info] Bot start: @{me.username}")
+    print(f"[info] DATA_DIR={DATA_DIR} DATA_FILE={DATA_FILE} /data_exists={Path('/data').exists()} data_file_exists={DATA_FILE.exists()}", flush=True)
+    # Startup par hi file bana do taaki /data volume par data.json turant
+    # persist ho jaye (sessions baad me isi file me save hote hain).
+    try:
+        save_db(DB)
+    except Exception as e:
+        print(f"[warn] Startup save_db fail: {e}", flush=True)
     print(f"[info] ALLOWED_USER_IDS = {sorted(ALLOWED_USER_IDS) if ALLOWED_USER_IDS else 'KHAAALI (sab allowed)'}", flush=True)
     # /start par Menu button me commands dikhane ke liye
     try:
