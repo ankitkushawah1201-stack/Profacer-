@@ -330,6 +330,7 @@ bot = Client(
 
 @bot.on_message(filters.command("start") & filters.private)
 async def cmd_start(client: Client, message: Message):
+    print(f"[start] user_id={message.from_user.id} username=@{message.from_user.username} allowed={is_allowed(message.from_user.id)}", flush=True)
     if not is_allowed(message.from_user.id):
         await message.reply("⛔ Ye bot tumhare liye authorized nahi hai.\nALLOWED_USER_IDS me apna user-id daalo.")
         return
