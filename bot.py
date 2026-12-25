@@ -181,23 +181,24 @@ def panel_text(u: dict) -> str:
     )
 
 
-def panel_keyboard(u: dict) -> ReplyKeyboardMarkup:
+def panel_keyboard(u: dict) -> InlineKeyboardMarkup:
     engine_label = "🟢 Running" if u.get("engine_running") else "🔴 Paused"
     delete_label = "🟢 ON" if u.get("delete_sync") else "🔴 OFF"
-    return ReplyKeyboardMarkup(
+    return InlineKeyboardMarkup(
         [
-            ["➕ Add Source", "➕ Add Dest"],
-            ["➖ Del Source", "➖ Del Dest"],
-            [f"⚡ Engine Toggle [{engine_label}]"],
-            [f"🗑 Delete Sync Toggle [{delete_label}]"],
-            ["📊 System Status"],
-            ["🚪 Logout Account"],
-        ],
-        resize_keyboard=True,
+            [InlineKeyboardButton("➕ Add Source", callback_data="panel:add_source"),
+             InlineKeyboardButton("➕ Add Dest", callback_data="panel:add_dest")],
+            [InlineKeyboardButton("➖ Del Source", callback_data="panel:del_source"),
+             InlineKeyboardButton("➖ Del Dest", callback_data="panel:del_dest")],
+            [InlineKeyboardButton(f"⚡ Engine Toggle [{engine_label}]", callback_data="panel:engine")],
+            [InlineKeyboardButton(f"🗑 Delete Sync Toggle [{delete_label}]", callback_data="panel:delete_sync")],
+            [InlineKeyboardButton("📊 System Status", callback_data="panel:status")],
+            [InlineKeyboardButton("🚪 Logout Account", callback_data="panel:logout")],
+        ]
     )
 
 
-CANCEL_KB = ReplyKeyboardMarkup([["❌ Cancel"]], resize_keyboard=True)
+CANCEL_KB = InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="cancel")]])
 REMOVE_KB_HINT = "❌ Cancel dabane se ye process ruk jayegi."
 
 
@@ -496,7 +497,7 @@ async def save_chat_entry(owner_id: int, kind: str, chat) -> str:
     return f"✅ {label} add ho gaya: **{name}** (`{entry['id']}`)"
 
 
-async def send_channel_picker(client: Client, uid: int, chat_id: int, kind: str):
+async def send_channel_picker(client: Client, uid: int, chat_id: int, kind: str, edit_msg_id: int | None = None):
     """Top 10 pinned channels/groups ko inline buttons me dikhao.
 
     Telegram me pinned chats hamesha dialogs list ke sabse upar aate hain,
@@ -556,11 +557,15 @@ async def send_channel_picker(client: Client, uid: int, chat_id: int, kind: str)
     rows.append([InlineKeyboardButton("◀️ Back", callback_data="back:panel")])
 
     head = "📌 **Tumhare Top Pinned Channels**" if pinned else "📋 **Tumhare Recent Channels**"
-    await client.send_message(
-        chat_id,
-        f"{head} ({label} ke liye)\n\nJispar tap karoge wahi {label} ban jayega:",
-        reply_markup=InlineKeyboardMarkup(rows),
-    )
+    picker_text = f"{head} ({label} ke liye)\n\nJispar tap karoge wahi {label} ban jayega:"
+    picker_kb = InlineKeyboardMarkup(rows)
+    if edit_msg_id:
+        try:
+            await client.edit_message_text(chat_id, edit_msg_id, picker_text, reply_markup=picker_kb)
+            return
+        except Exception:
+            pass
+    await client.send_message(chat_id, picker_text, reply_markup=picker_kb)
 
 
 # ---------------------------------------------------------------------------
@@ -837,7 +842,7 @@ async def finish_login(bot_client: Client, uid: int, chat_id: int, temp: Client)
     await show_panel(bot_client, uid, chat_id)
 
 
-async def send_delete_list(client: Client, uid: int, chat_id: int, kind: str):
+async def send_delete_list(client: Client, uid: int, chat_id: int, kind: str, edit_msg_id: int | None = None):
     u = get_user(uid)
     items = u.get(kind, [])
     label = "Source" if kind == "sources" else "Dest"
@@ -849,14 +854,18 @@ async def send_delete_list(client: Client, uid: int, chat_id: int, kind: str):
         name = item.get("title") or item.get("username") or str(item.get("id"))
         rows.append([InlineKeyboardButton(f"❌ {name}", callback_data=f"del:{kind}:{idx}")])
     rows.append([InlineKeyboardButton("◀️ Back", callback_data="back:panel")])
-    await client.send_message(
-        chat_id,
-        f"➖ **Del {label}**\n\nJise hatana hai, uspar tap karo:",
-        reply_markup=InlineKeyboardMarkup(rows),
-    )
+    del_text = f"➖ **Del {label}**\n\nJise hatana hai, uspar tap karo:"
+    del_kb = InlineKeyboardMarkup(rows)
+    if edit_msg_id:
+        try:
+            await client.edit_message_text(chat_id, edit_msg_id, del_text, reply_markup=del_kb)
+            return
+        except Exception:
+            pass
+    await client.send_message(chat_id, del_text, reply_markup=del_kb)
 
 
-async def send_status(client: Client, uid: int, chat_id: int):
+async def send_status(client: Client, uid: int, chat_id: int, edit_msg_id: int | None = None):
     u = get_user(uid)
     started = STARTED_AT.get(uid)
     uptime = ""
@@ -895,7 +904,14 @@ async def send_status(client: Client, uid: int, chat_id: int):
         "\n"
         f"**Dests ({len(u.get('dests', []))}):**\n{fmt(u.get('dests', []))}"
     )
-    await client.send_message(chat_id, text, reply_markup=panel_keyboard(u))
+    kb = panel_keyboard(u)
+    if edit_msg_id:
+        try:
+            await client.edit_message_text(chat_id, edit_msg_id, text, reply_markup=kb)
+            return
+        except Exception:
+            pass
+    await client.send_message(chat_id, text, reply_markup=kb)
 
 
 @bot.on_callback_query()
@@ -930,7 +946,7 @@ async def on_callback(client: Client, query):
             await query.answer()
         except Exception:
             pass
-        await show_panel(client, uid, query.message.chat.id)
+        await show_panel(client, uid, query.message.chat.id, edit_msg_id=query.message.id)
         return
 
     if data.startswith("del:"):
@@ -950,6 +966,92 @@ async def on_callback(client: Client, query):
             pass
         await show_panel(client, uid, query.message.chat.id)
         return
+
+    # ---- Inline panel buttons ----
+    if data == "cancel":
+        STATES.pop(uid, None)
+        await drop_temp_client(uid)
+        try:
+            await query.answer("❌ Cancel ho gaya")
+        except Exception:
+            pass
+        if u.get("session_string"):
+            await show_panel(client, uid, query.message.chat.id, edit_msg_id=query.message.id)
+        else:
+            STATES[uid] = {"stage": "phone"}
+            try:
+                await query.message.edit_text("❌ Process cancel ho gaya.\n\n" + ask_phone_text(), reply_markup=CANCEL_KB)
+            except Exception:
+                await client.send_message(query.message.chat.id, "❌ Process cancel ho gaya.\n\n" + ask_phone_text(), reply_markup=CANCEL_KB)
+        return
+
+    if data.startswith("panel:"):
+        action = data.split(":", 1)[1]
+        chat_id = query.message.chat.id
+        edit_id = query.message.id
+        if not u.get("session_string"):
+            await query.answer("Pehle login karo", show_alert=True)
+            STATES[uid] = {"stage": "phone"}
+            try:
+                await query.message.edit_text(ask_phone_text(), reply_markup=CANCEL_KB)
+            except Exception:
+                pass
+            return
+        if action == "add_source":
+            STATES[uid] = {"stage": "add_source"}
+            await query.answer("⏳ Channels load ho rahe hain...")
+            await send_channel_picker(client, uid, chat_id, "sources", edit_msg_id=edit_id)
+            return
+        if action == "add_dest":
+            STATES[uid] = {"stage": "add_dest"}
+            await query.answer("⏳ Channels load ho rahe hain...")
+            await send_channel_picker(client, uid, chat_id, "dests", edit_msg_id=edit_id)
+            return
+        if action == "del_source":
+            await query.answer()
+            await send_delete_list(client, uid, chat_id, "sources", edit_msg_id=edit_id)
+            return
+        if action == "del_dest":
+            await query.answer()
+            await send_delete_list(client, uid, chat_id, "dests", edit_msg_id=edit_id)
+            return
+        if action == "engine":
+            u["engine_running"] = not u.get("engine_running", False)
+            await persist()
+            word = "🟢 Running" if u["engine_running"] else "🔴 Paused"
+            extra = ""
+            if u["engine_running"] and (not u.get("sources") or not u.get("dests")):
+                extra = " | ⚠️ Source/Dest khaali hai"
+            await query.answer(f"⚡ Engine {word}{extra}", show_alert=bool(extra))
+            await show_panel(client, uid, chat_id, edit_msg_id=edit_id)
+            return
+        if action == "delete_sync":
+            u["delete_sync"] = not u.get("delete_sync", True)
+            await persist()
+            word = "🟢 ON" if u["delete_sync"] else "🔴 OFF"
+            await query.answer(f"🗑 Delete Sync {word}")
+            await show_panel(client, uid, chat_id, edit_msg_id=edit_id)
+            return
+        if action == "status":
+            await query.answer()
+            await send_status(client, uid, chat_id, edit_msg_id=edit_id)
+            return
+        if action == "logout":
+            await query.answer("🚪 Logout ho raha hai...")
+            await stop_user_client(uid)
+            u["session_string"] = ""
+            u["phone"] = ""
+            u["engine_running"] = False
+            u["msg_map"] = {}
+            STATES.pop(uid, None)
+            await persist()
+            STATES[uid] = {"stage": "phone"}
+            logout_text = "🚪 **Logout Successful**\n\nAccount disconnect ho gaya hai. Dobara login ke liye phone number bhejo.\n\n" + ask_phone_text()
+            try:
+                await query.message.edit_text(logout_text, reply_markup=CANCEL_KB)
+            except Exception:
+                await client.send_message(chat_id, logout_text, reply_markup=CANCEL_KB)
+            return
 
     await query.answer()
 
