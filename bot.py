@@ -9,6 +9,7 @@ Flow (bilkul @Testsbeushbot jaisa):
   -> Panel: Add Source / Add Dest / Engine Toggle / Delete Sync Toggle / System Status / Logout
 
 Source channel/group ke naye messages tumhare Dest channel/group me auto-copy hote hain.
+MONO-ONLY mode: pure text me jo hissa mono (code/pre) format me hoga sirf wahi forward hoga.
 Delete Sync ON hone par source se message delete hote hi dest wala copy bhi delete ho jata hai.
 
 Setup ke liye README.md dekho.
@@ -23,11 +24,12 @@ import time
 from pathlib import Path
 
 from dotenv import load_dotenv
-from pyrogram import Client, filters
+from pyrogram import Client, enums, filters
 from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    MessageEntity,
     ReplyKeyboardMarkup,
 )
 from pyrogram.handlers import MessageHandler, DeletedMessagesHandler
@@ -229,6 +231,139 @@ def ask_phone_text() -> str:
 # User-client (forwarding engine)
 # ---------------------------------------------------------------------------
 
+def _entity_type_str(ent) -> str:
+    try:
+        return str(getattr(ent.type, "value", ent.type)).lower()
+    except Exception:
+        return ""
+
+
+def _is_mono_entity(ent) -> bool:
+    """CODE ya PRE entity ho to True (Telegram mono/code formatting)."""
+    try:
+        if ent.type in (enums.MessageEntityType.CODE, enums.MessageEntityType.PRE):
+            return True
+    except Exception:
+        pass
+    s = _entity_type_str(ent)
+    return ("code" in s) or ("pre" in s)
+
+
+def _utf16_slice(text: str, offset: int, length: int) -> str:
+    """Telegram entities UTF-16 code units me offset/length dete hain.
+    Emoji wale text par Python slicing galat padegi, isliye UTF-16 se kaato."""
+    try:
+        raw = text.encode("utf-16-le", errors="ignore")
+        chunk = raw[offset * 2:(offset + length) * 2]
+        return chunk.decode("utf-16-le", errors="ignore")
+    except Exception:
+        return text[offset:offset + length]
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le", errors="ignore")) // 2
+
+
+def extract_mono_only(full_text: str, entities):
+    """Pure text se sirf mono (code/pre) wale hisse nikalo.
+    Return: (mono_text, [MessageEntity...]) ya (None, []) agar kuch mono na mile."""
+    if not full_text or not entities:
+        return None, []
+    mono = [e for e in entities if _is_mono_entity(e)]
+    if not mono:
+        return None, []
+    # order maintain karo, overlap hatao
+    mono = sorted(mono, key=lambda e: getattr(e, "offset", 0))
+    parts = []
+    new_entities = []
+    cursor = 0  # utf16 cursor in new text
+    for ent in mono:
+        off = int(getattr(ent, "offset", 0))
+        ln = int(getattr(ent, "length", 0))
+        if ln <= 0:
+            continue
+        piece = _utf16_slice(full_text, off, ln)
+        if not piece:
+            continue
+        if parts:
+            parts.append("\n")
+            cursor += 1
+        parts.append(piece)
+        new_entities.append(
+            MessageEntity(type=enums.MessageEntityType.CODE, offset=cursor, length=_utf16_len(piece))
+        )
+        cursor += _utf16_len(piece)
+    mono_text = "".join(parts).strip()
+    if not mono_text:
+        return None, []
+    # strip ke baad offsets adjust karne ki zaroorat nahi kyunki piece khud trim nahi hue;
+    # lekin agar leading/trailing space aaya ho to entities phir bhi valid rahenge.
+    return mono_text, new_entities
+
+
+def _sent_id(copied) -> int | None:
+    if copied is None:
+        return None
+    if hasattr(copied, "id"):
+        return copied.id
+    try:
+        return copied[0].id
+    except Exception:
+        return None
+
+
+async def _send_mono_to_dest(client: Client, dest_id: int, message: Message, mono_text: str, mono_entities):
+    """Mono text dest par bhejo. Agar original message me media hai to media
+    ke saath mono caption bhej do, warna plain text message."""
+    caption_limit = 1024
+    is_caption = bool(
+        getattr(message, "photo", None) or getattr(message, "video", None)
+        or getattr(message, "document", None) or getattr(message, "animation", None)
+        or getattr(message, "audio", None) or getattr(message, "voice", None)
+        or getattr(message, "video_note", None)
+    )
+    # Caption limit se lamba ho to caption me pura nahi jayega — pehle text
+    # alag se bhejkar phir bina caption media bhejna safe rahega. Simple rakho:
+    # caption_entities ke saath copy_message caption override use karo.
+    if is_caption and _utf16_len(mono_text) <= caption_limit:
+        return await client.copy_message(
+            chat_id=dest_id,
+            from_chat_id=message.chat.id,
+            message_id=message.id,
+            caption=mono_text,
+            caption_entities=mono_entities,
+        )
+    if is_caption:
+        # pehle mono text, phir media bina caption
+        sent_text = await client.send_message(
+            chat_id=dest_id,
+            text=mono_text,
+            entities=mono_entities,
+            disable_web_page_preview=True,
+        )
+        copied_media = await client.copy_message(
+            chat_id=dest_id,
+            from_chat_id=message.chat.id,
+            message_id=message.id,
+            caption="",
+            caption_entities=[],
+        )
+        # caller ko text wala id map karega; media id bhi map karna hai —
+        # isliye ek chhota wrapper type mat banao, dono ids tuple me return
+        # karne ke liye attribute lagao.
+        try:
+            sent_text._extra_media_id = _sent_id(copied_media)
+        except Exception:
+            pass
+        return sent_text
+    return await client.send_message(
+        chat_id=dest_id,
+        text=mono_text,
+        entities=mono_entities,
+        disable_web_page_preview=True,
+    )
+
+
 async def make_user_handler(owner_id: int):
     """Har logged-in user ke liye forwarding + delete-sync handler."""
 
@@ -244,32 +379,43 @@ async def make_user_handler(owner_id: int):
         if not u.get("dests"):
             return
 
+        # ---- MONO ONLY: pure text me sirf mono (code/pre) wala hissa forward hoga ----
+        full_text = ""
+        full_entities = []
+        if getattr(message, "text", None):
+            full_text = str(message.text)
+            full_entities = list(getattr(message, "entities", None) or [])
+        elif getattr(message, "caption", None):
+            full_text = str(message.caption)
+            full_entities = list(getattr(message, "caption_entities", None) or [])
+        mono_text, mono_entities = extract_mono_only(full_text, full_entities)
+        if not mono_text:
+            # Mono hissa nahi mila — is message ko forward mat karo
+            return
+
         for dest in u["dests"]:
             dest_id = dest["id"]
+            copied = None
             try:
-                # "Mono Only" = copy_message (bina 'Forwarded from' tag ke saaf copy)
-                copied = await client.copy_message(
-                    chat_id=dest_id,
-                    from_chat_id=message.chat.id,
-                    message_id=message.id,
-                )
+                copied = await _send_mono_to_dest(client, dest_id, message, mono_text, mono_entities)
             except FloodWait as e:
                 await asyncio.sleep(min(e.value, 60))
                 try:
-                    copied = await client.copy_message(dest_id, message.chat.id, message.id)
+                    copied = await _send_mono_to_dest(client, dest_id, message, mono_text, mono_entities)
                 except Exception:
                     continue
             except Exception:
-                # Kuch channels copy allow nahi karte — original forward try karo
-                try:
-                    copied = await client.forward_messages(dest_id, message.chat.id, message.id)
-                except Exception:
-                    continue
+                continue
 
             if copied:
-                dest_msg_id = copied.id if hasattr(copied, "id") else copied[0].id
+                dest_msg_id = _sent_id(copied)
                 key = f"{message.chat.id}:{message.id}"
-                u.setdefault("msg_map", {}).setdefault(key, []).append([dest_id, dest_msg_id])
+                if dest_msg_id:
+                    u.setdefault("msg_map", {}).setdefault(key, []).append([dest_id, dest_msg_id])
+                # caption limit case me media wala extra message bhi map karo
+                extra_id = getattr(copied, "_extra_media_id", None)
+                if extra_id:
+                    u.setdefault("msg_map", {}).setdefault(key, []).append([dest_id, extra_id])
                 u["forwarded"] = u.get("forwarded", 0) + 1
                 await persist()
 
