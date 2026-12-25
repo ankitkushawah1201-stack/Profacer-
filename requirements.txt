@@ -1,0 +1,4 @@
+pyrogram>=2.0.106
+python-dotenv>=1.0.0
+# TgCrypto optional hai (tezi ke liye). Linux par: pip install TgCrypto
+# Bina TgCrypto ke bhi bot chalega, bas thoda slow hoga.

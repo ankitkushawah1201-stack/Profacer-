@@ -1,0 +1,15 @@
+# Secrets — kabhi GitHub par mat daalna
+.env
+data.json
+*.session
+*.session-journal
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# OS
+.DS_Store
+Thumbs.db
