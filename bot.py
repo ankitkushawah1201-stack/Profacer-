@@ -312,6 +312,60 @@ def _sent_id(copied) -> int | None:
         return None
 
 
+def mono_to_markdown(mono_text: str, mono_entities) -> str:
+    """Mono hisso ko backtick me lapet kar Markdown text banao.
+    Ye fallback hai — entities kabhi fail ho jayein to bhi mono text
+    dest par mono format me hi jayega."""
+    if not mono_entities:
+        return "`" + mono_text.replace("`", "") + "`"
+    # entities offset/length utf16 me hain; pieces ko order me nikalo
+    pieces = []
+    # mono_text me hisse "\n" se jude hain, entities unhi positions par hain.
+    # Simple tareeka: har entity ka piece mono_text se utf16 slice karke lo.
+    for ent in mono_entities:
+        try:
+            off = int(getattr(ent, "offset", 0)); ln = int(getattr(ent, "length", 0))
+            piece = _utf16_slice(mono_text, off, ln)
+        except Exception:
+            piece = ""
+        if piece:
+            pieces.append("`" + piece.replace("`", "") + "`")
+    if pieces:
+        return "\n".join(pieces)
+    return "`" + mono_text.replace("`", "") + "`"
+
+
+async def _send_mono_text_plain(client: Client, dest_id: int, mono_text: str, mono_entities):
+    """Mono text bhejne ke 3 tareeke try karo — entities, markdown, plain."""
+    # 1) entities ke saath
+    try:
+        return await client.send_message(
+            chat_id=dest_id,
+            text=mono_text,
+            entities=mono_entities,
+            disable_web_page_preview=True,
+        )
+    except Exception as e1:
+        print(f"[mono] entities send fail dest={dest_id}: {e1}", flush=True)
+    # 2) markdown backtick ke saath
+    try:
+        md = mono_to_markdown(mono_text, mono_entities)
+        return await client.send_message(
+            chat_id=dest_id,
+            text=md,
+            parse_mode=enums.ParseMode.MARKDOWN,
+            disable_web_page_preview=True,
+        )
+    except Exception as e2:
+        print(f"[mono] markdown send fail dest={dest_id}: {e2}", flush=True)
+    # 3) bilkul plain mono text (backtick ke bina)
+    return await client.send_message(
+        chat_id=dest_id,
+        text=mono_text,
+        disable_web_page_preview=True,
+    )
+
+
 async def _send_mono_to_dest(client: Client, dest_id: int, message: Message, mono_text: str, mono_entities):
     """Mono text dest par bhejo. Agar original message me media hai to media
     ke saath mono caption bhej do, warna plain text message."""
@@ -326,21 +380,31 @@ async def _send_mono_to_dest(client: Client, dest_id: int, message: Message, mon
     # alag se bhejkar phir bina caption media bhejna safe rahega. Simple rakho:
     # caption_entities ke saath copy_message caption override use karo.
     if is_caption and _utf16_len(mono_text) <= caption_limit:
-        return await client.copy_message(
-            chat_id=dest_id,
-            from_chat_id=message.chat.id,
-            message_id=message.id,
-            caption=mono_text,
-            caption_entities=mono_entities,
-        )
+        try:
+            return await client.copy_message(
+                chat_id=dest_id,
+                from_chat_id=message.chat.id,
+                message_id=message.id,
+                caption=mono_text,
+                caption_entities=mono_entities,
+            )
+        except Exception as e_cap:
+            print(f"[mono] copy caption fail dest={dest_id}: {e_cap}", flush=True)
+            # caption entities fail hue to markdown caption try karo
+            try:
+                return await client.copy_message(
+                    chat_id=dest_id,
+                    from_chat_id=message.chat.id,
+                    message_id=message.id,
+                    caption=mono_to_markdown(mono_text, mono_entities),
+                    parse_mode=enums.ParseMode.MARKDOWN,
+                )
+            except Exception as e_cap2:
+                print(f"[mono] markdown caption fail dest={dest_id}: {e_cap2}", flush=True)
+            # dono fail — neeche text+media wale raste par gir jao
     if is_caption:
         # pehle mono text, phir media bina caption
-        sent_text = await client.send_message(
-            chat_id=dest_id,
-            text=mono_text,
-            entities=mono_entities,
-            disable_web_page_preview=True,
-        )
+        sent_text = await _send_mono_text_plain(client, dest_id, mono_text, mono_entities)
         copied_media = await client.copy_message(
             chat_id=dest_id,
             from_chat_id=message.chat.id,
@@ -356,12 +420,7 @@ async def _send_mono_to_dest(client: Client, dest_id: int, message: Message, mon
         except Exception:
             pass
         return sent_text
-    return await client.send_message(
-        chat_id=dest_id,
-        text=mono_text,
-        entities=mono_entities,
-        disable_web_page_preview=True,
-    )
+    return await _send_mono_text_plain(client, dest_id, mono_text, mono_entities)
 
 
 async def make_user_handler(owner_id: int):
@@ -390,8 +449,14 @@ async def make_user_handler(owner_id: int):
             full_entities = list(getattr(message, "caption_entities", None) or [])
         mono_text, mono_entities = extract_mono_only(full_text, full_entities)
         if not mono_text:
-            # Mono hissa nahi mila — is message ko forward mat karo
+            # Debug: kya entities aayi thi, taaki Railway logs me dikhe
+            try:
+                dbg = [(str(getattr(e, "type", "?")), getattr(e, "offset", None), getattr(e, "length", None)) for e in full_entities]
+            except Exception:
+                dbg = []
+            print(f"[mono] skip: mono nahi mila chat={message.chat.id} text={full_text[:60]!r} entities={dbg}", flush=True)
             return
+        print(f"[mono] mila chat={message.chat.id} mono={mono_text[:60]!r}", flush=True)
 
         for dest in u["dests"]:
             dest_id = dest["id"]
@@ -404,7 +469,8 @@ async def make_user_handler(owner_id: int):
                     copied = await _send_mono_to_dest(client, dest_id, message, mono_text, mono_entities)
                 except Exception:
                     continue
-            except Exception:
+            except Exception as e_send:
+                print(f"[mono] send fail dest={dest_id} err={e_send}", flush=True)
                 continue
 
             if copied:
