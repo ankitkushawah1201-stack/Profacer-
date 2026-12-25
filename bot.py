@@ -872,10 +872,10 @@ async def main():
         pass
     await reconnect_all()
     print("[info] Krishna Forwarder chal raha hai. Band karne ke liye Ctrl+C.", flush=True)
-    # Handlers ko event loop me register hone ka time do, phir bot ko
-    # run() ke andar chalao taaki dispatcher pakka chale.
-    await asyncio.sleep(2)
-    return
+    # Process ko zinda rakho — main() return kiya to bot band ho jayega.
+    # idle() signal (SIGINT/SIGTERM) tak rukta hai, ye official tareeka hai.
+    from pyrogram import idle
+    await idle()
 
 
 if __name__ == "__main__":
