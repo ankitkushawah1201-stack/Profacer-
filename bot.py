@@ -52,15 +52,24 @@ OPEN_FOR_ALL = os.getenv("OPEN_FOR_ALL", "1").strip() not in ("0", "false", "Fal
 ALLOWED_RAW = os.getenv("ALLOWED_USER_IDS", "").strip()
 ALLOWED_USER_IDS = {int(x) for x in re.findall(r"\d+", ALLOWED_RAW)} if ALLOWED_RAW else set()
 
-# Railway / cloud par restart par data udne se bachane ke liye DATA_DIR env var.
-# Railway Volume ka mount path yahan set karo (jaise /data). Local par khaali = bot folder.
+# --- Session storage (Railway Volume par permanent) ---
+# Railway Volume mount path /data hota hai. Agar /data exist kare to
+# sessions wahi store honge, warna bot folder me. DATA_DIR env var se
+# manually bhi set kar sakte ho. Isse code update / redeploy par
+# koi user logout nahi hoga — session_string data.json me bachi rehti hai.
 _data_dir_raw = os.getenv("DATA_DIR", "").strip()
-DATA_DIR = Path(_data_dir_raw) if _data_dir_raw else BASE_DIR
+if _data_dir_raw:
+    DATA_DIR = Path(_data_dir_raw)
+elif Path("/data").exists():
+    DATA_DIR = Path("/data")
+else:
+    DATA_DIR = BASE_DIR
 try:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 except Exception:
     DATA_DIR = BASE_DIR
 DATA_FILE = DATA_DIR / "data.json"
+BACKUP_FILE = DATA_DIR / "data.backup.json"
 
 if not BOT_TOKEN or not API_ID or not API_HASH:
     raise SystemExit(
@@ -74,18 +83,37 @@ API_ID = int(API_ID)
 # ---------------------------------------------------------------------------
 
 def load_db() -> dict:
-    if DATA_FILE.exists():
-        try:
-            return json.loads(DATA_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
+    # Pehle main file, phir backup — dono kharab ho jayein to khaali.
+    for path in (DATA_FILE, BACKUP_FILE):
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data:
+                    return data
+            except Exception:
+                continue
     return {}
 
 
 def save_db(db: dict):
-    tmp = DATA_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(db, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = json.dumps(db, ensure_ascii=False, indent=2)
+    # 1) Backup pehle rakho (purani achhi copy)
+    try:
+        if DATA_FILE.exists():
+            BACKUP_FILE.write_text(DATA_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+    except Exception:
+        pass
+    # 2) Atomic write: tmp file + fsync + rename — crash par bhi file safe
+    tmp = DATA_DIR / "data.json.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
     tmp.replace(DATA_FILE)
+    try:
+        BACKUP_FILE.write_text(text, encoding="utf-8")
+    except Exception:
+        pass
 
 
 DB = load_db()
