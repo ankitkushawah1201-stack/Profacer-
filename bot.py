@@ -46,7 +46,9 @@ load_dotenv(BASE_DIR / ".env")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 API_ID = os.getenv("API_ID", "").strip()
 API_HASH = os.getenv("API_HASH", "").strip()
-# Optional: sirf in user-ids ko bot use karne do. Khali chhoda to sab use kar sakte hain.
+# Sabhi log use kar sakte hain. ALLOWED_USER_IDS sirf tab kaam karega jab
+# OPEN_FOR_ALL=0 set ho — warna sab allowed rahenge.
+OPEN_FOR_ALL = os.getenv("OPEN_FOR_ALL", "1").strip() not in ("0", "false", "False", "no")
 ALLOWED_RAW = os.getenv("ALLOWED_USER_IDS", "").strip()
 ALLOWED_USER_IDS = {int(x) for x in re.findall(r"\d+", ALLOWED_RAW)} if ALLOWED_RAW else set()
 
@@ -123,6 +125,8 @@ async def persist():
 
 
 def is_allowed(user_id: int) -> bool:
+    if OPEN_FOR_ALL:
+        return True
     return (not ALLOWED_USER_IDS) or (user_id in ALLOWED_USER_IDS)
 
 
@@ -328,16 +332,10 @@ bot = Client(
 )
 
 
-# --- Debug logger: har incoming message print karo (group=-1 matlab sabse pehle) ---
-async def _log_all_messages(client: Client, message: Message):
-    try:
-        txt = (message.text or message.caption or "")[:60].replace("\n", " ")
-        print(f"[msg] user_id={message.from_user.id if message.from_user else '?'} username=@{message.from_user.username if message.from_user else '?'} text={txt!r}", flush=True)
-    except Exception:
-        pass
-
-
-bot.add_handler(MessageHandler(_log_all_messages), group=-1)
+# NOTE: Catch-all logger group=-1 par tha — Pyrogram me ek group se sirf
+# PEHLA matching handler chalta hai, isliye logger saare messages kha raha
+# tha aur /start kabhi handler tak pahuncha hi nahi. Logger hata diya.
+# Ab sirf /start par ek line print hoti hai (neeche cmd_start me dekho).
 
 
 @bot.on_message(filters.command("start") & filters.private)
