@@ -460,6 +460,25 @@ async def on_text(client: Client, message: Message):
     uid = message.from_user.id
     chat_id = message.chat.id
     text = (message.text or "").strip()
+    # Har incoming private message ki ek log line (diagnosis ke liye)
+    print(f"[msg] user_id={uid} text={text[:80]!r}", flush=True)
+
+    # ---- Command fallback: filters.command fail ho to bhi kaam kare ----
+    # (Menu button se aane wale /start, /panel aadi yahan pakde jayenge)
+    low = text.lower().split()[0] if text else ""
+    low = low.split("@")[0]
+    if low in ("/start", "/panel", "/status", "/cancel", "/help"):
+        if low == "/start":
+            await cmd_start(client, message)
+        elif low == "/panel":
+            await cmd_panel(client, message)
+        elif low == "/status":
+            await cmd_status(client, message)
+        elif low == "/cancel":
+            await cmd_cancel(client, message)
+        elif low == "/help":
+            await cmd_help(client, message)
+        return
     u = get_user(uid)
     state = STATES.get(uid, {})
     stage = state.get("stage")
@@ -852,10 +871,15 @@ async def main():
     except Exception:
         pass
     await reconnect_all()
-    print("[info] Krishna Forwarder chal raha hai. Band karne ke liye Ctrl+C.")
-    # Pyrogram 2.0.106+ me Client.idle() hata diya gaya hai — Event par wait karo
-    await asyncio.Event().wait()
+    print("[info] Krishna Forwarder chal raha hai. Band karne ke liye Ctrl+C.", flush=True)
+    # Handlers ko event loop me register hone ka time do, phir bot ko
+    # run() ke andar chalao taaki dispatcher pakka chale.
+    await asyncio.sleep(2)
+    return
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # Official Pyrogram flow: run() hi loop + dispatcher + idle sambhalta hai.
+    # (Pehle custom asyncio.run(main()) + Event.wait par handlers kabhi
+    # register hi nahi ho rahe the, isliye koi command reply nahi karta tha.)
+    bot.run(main())
